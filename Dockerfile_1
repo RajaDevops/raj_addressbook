@@ -1,0 +1,46 @@
+
+# 1. Tomcat with Java 8
+FROM tomcat:8.5.72-jdk8-openjdk-buster
+
+# 2. Maven configuration
+ENV MAVEN_HOME=/usr/share/maven
+ENV MAVEN_VERSION=3.8.4
+ENV PATH="${MAVEN_HOME}/bin:${PATH}"
+
+# 3. Fix Debian Buster repositories and install curl
+RUN sed -i 's|deb.debian.org/debian|archive.debian.org/debian|g' /etc/apt/sources.list && \
+    sed -i 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' /etc/apt/sources.list && \
+    apt-get -o Acquire::Check-Valid-Until=false update && \
+    apt-get install -y --no-install-recommends curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+# 4. Download and install Maven
+RUN curl -fSL https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+    -o /tmp/maven.tar.gz && \
+    tar -xzf /tmp/maven.tar.gz -C /usr/share && \
+    mv /usr/share/apache-maven-${MAVEN_VERSION} ${MAVEN_HOME} && \
+    rm /tmp/maven.tar.gz
+
+# 5. Verify Maven
+RUN mvn -version
+
+# 6. Working directory
+WORKDIR /app
+
+# 7. Copy pom.xml
+COPY pom.xml /app/pom.xml
+
+# 8. Copy source code
+COPY src /app/src
+
+# 9. Build application
+RUN mvn clean package
+
+# 10. Copy WAR to Tomcat
+RUN cp /app/target/*.war /usr/local/tomcat/webapps/
+
+# 11. Expose port
+EXPOSE 8080
+
+# 12. Start Tomcat
+CMD ["catalina.sh", "run"]
