@@ -1,8 +1,4 @@
-#create jeninks pipeline
-#1. Install tools maven, git, java on slave EC2 instance linux-slave.
-#2. Set the JAVA_HOME on EC2 Instance
-#3. Use git repo https://github.com/preethid/addressbook-v1.git
-#4. Create jobs to do maven compile, code review, unit test, code code analysis, package"
+
 pipeline {
     agent {
         label 'linux-slave'
@@ -14,68 +10,47 @@ pipeline {
     }
 
     environment {
-        GIT_URL = 'https://github.com/preethid/addressbook-v1.git'
+        GIT_URL = 'https://github.com/RajaDevops/raj_addressbook.git'
+        IMAGE_NAME = 'dnvsraja/raj_addressbook'
+        CONTAINER_NAME = 'raj_addressbook'
+        HOST_PORT = '50001'
+        CONTAINER_PORT = '8080'
     }
 
     stages {
 
-        // Stage 1: Install required tools
+        // Stage 1: Install Git and Docker
         stage('Install Tools') {
             steps {
                 sh '''
                     set -e
 
-                    echo "Installing required tools..."
+                    echo "Installing Git and Docker..."
 
-                    if command -v dnf >/dev/null 2>&1; then
-                        sudo dnf install -y git maven java-17-amazon-corretto-devel
-                    elif command -v yum >/dev/null 2>&1; then
-                        sudo yum install -y git maven java-17-amazon-corretto-devel
-                    elif command -v apt-get >/dev/null 2>&1; then
+                    if command -v apt-get >/dev/null 2>&1; then
                         sudo apt-get update
-                        sudo apt-get install -y git maven openjdk-17-jdk
+                        sudo apt-get install -y git curl docker.io
+
+                    elif command -v dnf >/dev/null 2>&1; then
+                        sudo dnf install -y git curl docker
+
+                    elif command -v yum >/dev/null 2>&1; then
+                        sudo yum install -y git curl docker
+
                     else
-                        echo "Unsupported Linux package manager"
+                        echo "Unsupported Linux OS"
                         exit 1
                     fi
 
-                    echo "Installed versions:"
+                    sudo systemctl enable --now docker
+
                     git --version
-                    mvn -version
-                    java -version
+                    docker --version
                 '''
             }
         }
 
-        // Stage 2: Configure JAVA_HOME
-        stage('Configure Java Home') {
-            steps {
-                script {
-                    env.JAVA_HOME = sh(
-                        script: '''
-                            dirname $(dirname $(readlink -f $(which java)))
-                        ''',
-                        returnStdout: true
-                    ).trim()
-
-                    env.PATH = "${env.JAVA_HOME}/bin:${env.PATH}"
-                }
-
-                sh '''
-                    echo "JAVA_HOME=$JAVA_HOME"
-                    echo "PATH=$PATH"
-
-                    java -version
-                    mvn -version
-
-                    # Persist JAVA_HOME for future login shells
-                    echo "export JAVA_HOME=$JAVA_HOME" |
-                        sudo tee /etc/profile.d/java.sh
-                '''
-            }
-        }
-
-        // Stage 3: Checkout source code
+        // Stage 2: Git checkout
         stage('Git Checkout') {
             steps {
                 git branch: 'main',
@@ -85,101 +60,138 @@ pipeline {
             }
         }
 
-        // Stage 4: Maven compile
-        stage('Maven Compile') {
-            steps {
-                sh '''
-                    echo "Starting Maven compilation"
-                    mvn clean compile
-                '''
-            }
-        }
-
-        // Stage 5: Manual code review
-        stage('Code Review') {
+        // Stage 3: Generate Docker image version
+        stage('Generate Version') {
             steps {
                 script {
-                    input(
-                        message: 'Please review the source code and approve to continue.',
-                        ok: 'Approve Code'
-                    )
+                    def versionFile = "${env.WORKSPACE}/.docker-version"
+
+                    def currentVersion = sh(
+                        script: """
+                            if [ -f '${versionFile}' ]; then
+                                cat '${versionFile}'
+                            else
+                                echo 0
+                            fi
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    if (!currentVersion.isInteger()) {
+                        error("Invalid Docker image version in ${versionFile}: ${currentVersion}")
+                    }
+
+                    env.IMAGE_VERSION = "v${currentVersion.toInteger() + 1}"
+
+                    echo "New Docker Image Version: ${env.IMAGE_VERSION}"
                 }
             }
         }
 
-        // Stage 6: Unit testing
-        stage('Unit Test') {
+        // Stage 4: Build Docker image
+        stage('Docker Build') {
             steps {
                 sh '''
-                    echo "Running unit tests"
-                    mvn test
-                '''
-            }
+                    set -e
 
-            post {
-                always {
-                    junit allowEmptyResults: true,
-                          testResults: '**/target/surefire-reports/*.xml'
-                }
+                    echo "Building Docker Image..."
+
+                    sudo docker build \
+                        -t ${IMAGE_NAME}:${IMAGE_VERSION} .
+
+                    sudo docker tag \
+                        ${IMAGE_NAME}:${IMAGE_VERSION} \
+                        ${IMAGE_NAME}:latest
+
+                    sudo docker images
+                '''
             }
         }
 
-        // Stage 7: Static code analysis
-        stage('Code Analysis') {
+        // Stage 5: Stop old container
+        stage('Stop Old Container') {
             steps {
                 sh '''
-                    echo "Running PMD code analysis"
+                    echo "Stopping old application container..."
 
-                    mvn pmd:pmd
+                    sudo docker rm -f ${CONTAINER_NAME} || true
                 '''
-            }
-
-            post {
-                always {
-                    archiveArtifacts(
-                        artifacts: '**/target/site/pmd.html',
-                        allowEmptyArchive: true
-                    )
-                }
             }
         }
 
-        // Stage 8: Package application
-        stage('Maven Package') {
+        // Stage 6: Run new container
+        stage('Run Docker Container') {
             steps {
                 sh '''
-                    echo "Creating application package"
+                    set -e
 
-                    mvn package -DskipTests
+                    echo "Starting new application container..."
 
-                    echo "Generated artifacts:"
-                    ls -lh target/
+                    sudo docker run -d \
+                        --name ${CONTAINER_NAME} \
+                        --restart unless-stopped \
+                        -p ${HOST_PORT}:${CONTAINER_PORT} \
+                        ${IMAGE_NAME}:${IMAGE_VERSION}
+
+                    sleep 5
+
+                    sudo docker ps
                 '''
             }
+        }
 
-            post {
-                success {
-                    archiveArtifacts(
-                        artifacts: 'target/*.jar,target/*.war',
-                        allowEmptyArchive: true
-                    )
-                }
+        // Stage 7: Verify application
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Checking application container..."
+
+                    status="$(sudo docker inspect --format='{{.State.Status}}' ${CONTAINER_NAME})"
+                    echo "Container status: ${status}"
+
+                    if [ "${status}" != "running" ]; then
+                        sudo docker logs ${CONTAINER_NAME}
+                        exit 1
+                    fi
+
+                    for attempt in $(seq 1 12); do
+                        if curl --fail --silent --show-error \
+                            "http://127.0.0.1:${HOST_PORT}/" >/dev/null; then
+                            echo "Application is reachable on port ${HOST_PORT}"
+                            exit 0
+                        fi
+
+                        echo "Waiting for application (${attempt}/12)..."
+                        sleep 5
+                    done
+
+                    sudo docker logs ${CONTAINER_NAME}
+                    exit 1
+                '''
             }
         }
     }
 
     post {
         success {
-            echo 'BUILD SUCCESSFUL!'
-            echo 'All pipeline stages completed.'
+            script {
+                writeFile(
+                    file: '.docker-version',
+                    text: "${env.IMAGE_VERSION.replace('v', '')}\n"
+                )
+
+                echo "SUCCESS: Docker image ${IMAGE_NAME}:${IMAGE_VERSION} deployed."
+            }
         }
 
         failure {
-            echo 'BUILD FAILED! Please check the Jenkins console output.'
+            echo "Docker build/deployment failed. Check console output."
         }
 
         always {
-            echo 'Pipeline execution completed.'
+            echo "Pipeline execution completed."
         }
     }
 }
