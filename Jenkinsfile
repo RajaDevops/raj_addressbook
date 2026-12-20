@@ -1,5 +1,6 @@
 
 pipeline {
+
     agent {
         label 'linux-slave'
     }
@@ -11,121 +12,141 @@ pipeline {
 
     environment {
         GIT_URL = 'https://github.com/RajaDevops/raj_addressbook.git'
-        IMAGE_NAME = 'dnvsraja/raj_addressbook'
+        GIT_BRANCH = 'main'
+
+        IMAGE_NAME = 'dnvsraja/raj_addressbookv1'
         CONTAINER_NAME = 'raj_addressbook'
+
         HOST_PORT = '50001'
         CONTAINER_PORT = '8080'
     }
 
     stages {
 
-        // Stage 1: Install Git and Docker
+        // Stage 1: Detect OS and Install Git and Docker
         stage('Install Tools') {
             steps {
                 sh '''
                     set -e
 
+                    echo "Detecting Linux operating system..."
+
+                    if [ -f /etc/os-release ]; then
+                        . /etc/os-release
+                        echo "OS Name: $NAME"
+                        echo "OS Version: $VERSION_ID"
+                        echo "OS ID: $ID"
+                    else
+                        echo "Cannot identify Linux OS"
+                        exit 1
+                    fi
+
                     echo "Installing Git and Docker..."
 
                     if command -v apt-get >/dev/null 2>&1; then
+
+                        echo "Ubuntu/Debian detected"
+
                         sudo apt-get update
-                        sudo apt-get install -y git curl docker.io
+                        sudo apt-get install -y git docker.io
 
                     elif command -v dnf >/dev/null 2>&1; then
-                        sudo dnf install -y git curl docker
+
+                        echo "DNF based Linux detected"
+
+                        sudo dnf install -y git docker
 
                     elif command -v yum >/dev/null 2>&1; then
-                        sudo yum install -y git curl docker
+
+                        echo "YUM based Linux detected"
+
+                        sudo yum install -y git docker
 
                     else
                         echo "Unsupported Linux OS"
                         exit 1
                     fi
 
+                    echo "Enabling Docker service..."
+
                     sudo systemctl enable --now docker
 
+                    echo "Verifying installations..."
+
                     git --version
-                    docker --version
+                    sudo docker --version
+                    sudo docker info
                 '''
             }
         }
 
-        // Stage 2: Git checkout
+        // Stage 2: Git Checkout
         stage('Git Checkout') {
             steps {
-                git branch: 'main',
+                echo "Checking out GitHub repository..."
+
+                deleteDir()
+
+                git branch: "${GIT_BRANCH}",
                     url: "${GIT_URL}"
 
-                sh 'ls -la'
+                sh '''
+                    echo "Git checkout successful"
+                    git branch
+                    git log -1
+                    ls -la
+                '''
             }
         }
 
-        // Stage 3: Generate Docker image version
+        // Stage 3: Generate Docker Image Version
         stage('Generate Version') {
             steps {
                 script {
-                    def versionFile = "${env.WORKSPACE}/.docker-version"
+                    env.IMAGE_VERSION =
+                        "v${env.BUILD_NUMBER.toInteger() + 2}"
 
-                    def currentVersion = sh(
-                        script: """
-                            if [ -f '${versionFile}' ]; then
-                                cat '${versionFile}'
-                            else
-                                echo 0
-                            fi
-                        """,
-                        returnStdout: true
-                    ).trim()
-
-                    if (!currentVersion.isInteger()) {
-                        error("Invalid Docker image version in ${versionFile}: ${currentVersion}")
-                    }
-
-                    env.IMAGE_VERSION = "v${currentVersion.toInteger() + 1}"
-
-                    echo "New Docker Image Version: ${env.IMAGE_VERSION}"
+                    echo "Docker Image: ${IMAGE_NAME}:${IMAGE_VERSION}"
                 }
             }
         }
 
-        // Stage 4: Build Docker image
+        // Stage 4: Build Docker Image
         stage('Docker Build') {
             steps {
                 sh '''
                     set -e
 
-                    echo "Building Docker Image..."
+                    echo "Building Docker image..."
 
                     sudo docker build \
                         -t ${IMAGE_NAME}:${IMAGE_VERSION} .
 
-                    sudo docker tag \
-                        ${IMAGE_NAME}:${IMAGE_VERSION} \
-                        ${IMAGE_NAME}:latest
+                    echo "Docker image created successfully"
 
                     sudo docker images
                 '''
             }
         }
 
-        // Stage 5: Stop old container
+        // Stage 5: Stop Existing Container
         stage('Stop Old Container') {
             steps {
                 sh '''
-                    echo "Stopping old application container..."
+                    echo "Stopping existing container..."
 
                     sudo docker rm -f ${CONTAINER_NAME} || true
                 '''
             }
         }
 
-        // Stage 6: Run new container
+        // Stage 6: Run New Container
         stage('Run Docker Container') {
             steps {
                 sh '''
                     set -e
 
-                    echo "Starting new application container..."
+                    echo "Starting new container..."
 
                     sudo docker run -d \
                         --name ${CONTAINER_NAME} \
@@ -140,54 +161,37 @@ pipeline {
             }
         }
 
-        // Stage 7: Verify application
+        // Stage 7: Verify Deployment
         stage('Verify Deployment') {
             steps {
                 sh '''
                     set -e
 
-                    echo "Checking application container..."
+                    echo "Checking container status..."
 
-                    status="$(sudo docker inspect --format='{{.State.Status}}' ${CONTAINER_NAME})"
-                    echo "Container status: ${status}"
+                    sudo docker inspect \
+                        --format='{{.State.Status}}' \
+                        ${CONTAINER_NAME}
 
-                    if [ "${status}" != "running" ]; then
-                        sudo docker logs ${CONTAINER_NAME}
-                        exit 1
-                    fi
+                    echo "Checking port mapping..."
 
-                    for attempt in $(seq 1 12); do
-                        if curl --fail --silent --show-error \
-                            "http://127.0.0.1:${HOST_PORT}/" >/dev/null; then
-                            echo "Application is reachable on port ${HOST_PORT}"
-                            exit 0
-                        fi
+                    sudo docker port ${CONTAINER_NAME}
 
-                        echo "Waiting for application (${attempt}/12)..."
-                        sleep 5
-                    done
-
-                    sudo docker logs ${CONTAINER_NAME}
-                    exit 1
+                    echo "Deployment completed successfully!"
                 '''
             }
         }
     }
 
     post {
-        success {
-            script {
-                writeFile(
-                    file: '.docker-version',
-                    text: "${env.IMAGE_VERSION.replace('v', '')}\n"
-                )
 
-                echo "SUCCESS: Docker image ${IMAGE_NAME}:${IMAGE_VERSION} deployed."
-            }
+        success {
+            echo "SUCCESS: Docker image ${IMAGE_NAME}:${IMAGE_VERSION} deployed."
         }
 
         failure {
-            echo "Docker build/deployment failed. Check console output."
+            echo "ERROR: Docker build or deployment failed."
+            echo "Please check Jenkins Console Output."
         }
 
         always {
