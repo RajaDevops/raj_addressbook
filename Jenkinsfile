@@ -1,4 +1,8 @@
-
+#create jeninks pipeline
+#1. Install tools maven, git, java on slave EC2 instance linux-slave.
+#2. Set the JAVA_HOME on EC2 Instance
+#3. Use git repo https://github.com/preethid/addressbook-v1.git
+#4. Create jobs to do maven compile, code review, unit test, code code analysis, package"
 pipeline {
     agent {
         label 'linux-slave'
